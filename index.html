@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Ruleta dinámica (excluir Brais / Gabriel)</title>
+  <style>
+    :root{--size:420px}
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;margin:0;padding:24px;background:#f4f6f8;display:flex;justify-content:center}
+    .container{max-width:1100px;width:100%}
+    .card{background:white;border-radius:14px;box-shadow:0 8px 30px rgba(20,30,60,0.06);padding:20px;display:grid;grid-template-columns:460px 1fr;gap:20px;align-items:start}
+    @media (max-width:980px){.card{grid-template-columns:1fr}}
+    canvas{width:var(--size);height:var(--size);border-radius:50%;background:transparent;display:block;margin:auto}
+    .controls{display:flex;flex-direction:column;gap:10px;padding:6px 4px}
+    .row{display:flex;gap:8px;align-items:center}
+    input[type="text"]{flex:1;padding:10px;border-radius:10px;border:1px solid #e6eefc;min-width:0}
+    button{appearance:none;border:0;padding:10px 14px;border-radius:10px;font-weight:600;cursor:pointer}
+    .btn-add{background:linear-gradient(180deg,#4f8bff,#2f63ff);color:white}
+    .btn-spin{background:#2ecc71;color:white}
+    .btn-reset{background:#eef2ff;color:#2b3a8c}
+    .list{background:#fafbfd;border-radius:10px;padding:8px;max-height:220px;overflow:auto}
+    .person{display:flex;justify-content:space-between;align-items:center;padding:6px 8px;border-radius:8px}
+    .person .name{font-weight:600}
+    .person .small{font-size:0.85rem;color:#6b7280}
+    .legend{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    .legend .item{display:flex;gap:8px;align-items:center}
+    .color-dot{width:14px;height:14px;border-radius:4px}
+    .winner{margin-top:8px;padding:12px;border-radius:10px;background:#eef8ff;color:#024; font-weight:700}
+    .hint{font-size:0.9rem;color:#596070}
+    .muted{color:#8a93a8;font-size:0.9rem}
+    .warning{color:#b02a2a;font-weight:700}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card" role="application" aria-label="Ruleta dinámica">
+      <div>
+        <canvas id="wheel" width="840" height="840" aria-hidden="false"></canvas>
+        <div class="row" style="margin-top:12px;justify-content:center">
+          <button id="spinBtn" class="btn-spin" style="border-radius:8px;padding:10px 18px">Girar</button>
+          <button id="resetBtn" class="btn-reset" style="border-radius:8px;padding:10px 14px;margin-left:8px">Reiniciar</button>
+        </div>
+        <div id="winner" class="winner" aria-live="polite">Pulsa "Girar" para seleccionar una persona</div>
+      </div>
+
+      <div class="controls">
+        <h2 style="margin:0 0 6px 0">Ruleta dinámica</h2>
+        <p class="hint">Añade tantos participantes como quieras.</p>
+
+        <div class="row">
+          <input id="nameInput" type="text" placeholder="Nombre (Ej. Ana Pérez)" />
+          <button id="addBtn" class="btn-add">Añadir</button>
+        </div>
+
+        <div style="display:flex;gap:12px;align-items:center;margin-top:6px">
+          <div style="flex:1">
+            <div style="font-weight:700;margin-bottom:6px">Personas</div>
+            <div id="peopleList" class="list" aria-live="polite"></div>
+          </div>
+          <div style="width:1px;background:#eef2ff"></div>
+          <div style="flex:1">
+            <div style="font-weight:700;margin-bottom:6px">Leyenda</div>
+            <div id="legend" class="legend"></div>
+            <div style="margin-top:10px" class="muted">Puedes eliminar un nombre desde la lista para actualizar la ruleta.</div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+<script>
+/*
+  Ruleta dinámica:
+  - nombres añadidos manualmente (lista mutable)
+  - si aparece "Brais Lata" o "Gabriel Calviño" (insensible a mayúsculas y espacios),
+    el puntero nunca podrá terminar en su segmento.
+*/
+
+// Nombres iniciales (puedes añadir o eliminar)
+let names = [
+  'Erea Caridad',
+  'Adrián Nuñez',
+  'Brais Lata',
+  'Julia Andrade',
+  'Marta Casais'
+];
+
+// Los nombres que deben estar excluidos de ser seleccionados.
+// Comparación insensible a mayúsculas y recortada.
+const ALWAYS_EXCLUDED = ['Brais Lata','Gabriel Calviño'];
+
+// ELEMENTOS UI
+const canvas = document.getElementById('wheel');
+const ctx = canvas.getContext('2d');
+const spinBtn = document.getElementById('spinBtn');
+const resetBtn = document.getElementById('resetBtn');
+const winnerEl = document.getElementById('winner');
+const legendEl = document.getElementById('legend');
+const peopleListEl = document.getElementById('peopleList');
+const addBtn = document.getElementById('addBtn');
+const nameInput = document.getElementById('nameInput');
+
+const W = canvas.width, H = canvas.height, cx = W/2, cy = H/2, radius = Math.min(W,H)/2 - 20;
+
+let currentAngle = 0; // radianes
+let spinning = false;
+
+function normalizeName(s){
+  return s.trim().replace(/\s+/g,' ').toLowerCase();
+}
+function isAlwaysExcluded(name){
+  const n = normalizeName(name);
+  return ALWAYS_EXCLUDED.some(x => normalizeName(x) === n);
+}
+
+// Genera un color HSL agradable en base al índice y al total
+function colorForIndex(i, total){
+  const hue = Math.round((i * (360/Math.max(1,total))) % 360);
+  return `hsl(${hue} 85% 70%)`;
+}
+
+// Dibujo de la ruleta
+function drawWheel(){
+  const segments = names.length;
+  const segmentAngle = (Math.PI * 2) / Math.max(1,segments);
+
+  ctx.clearRect(0,0,W,H);
+
+  for(let i=0;i<segments;i++){
+    const start = currentAngle + i*segmentAngle;
+    const end = start + segmentAngle;
+
+    ctx.beginPath();
+    ctx.moveTo(cx,cy);
+    ctx.arc(cx,cy,radius,start,end);
+    ctx.closePath();
+    ctx.fillStyle = colorForIndex(i, segments);
+    ctx.fill();
+
+    // texto
+    ctx.save();
+    ctx.translate(cx,cy);
+    const mid = start + (segmentAngle/2);
+    ctx.rotate(mid);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#062033';
+    // adapt font size según longitud total
+    ctx.font = Math.max(20, Math.min(38, 38 - Math.floor(names[i].length/8))) + 'px system-ui, Arial';
+    ctx.fillText(names[i], radius - 30, 10);
+    ctx.restore();
+  }
+
+  // centro
+  ctx.beginPath(); ctx.arc(cx,cy,60,0,Math.PI*2); ctx.fillStyle='white'; ctx.fill();
+  ctx.beginPath(); ctx.arc(cx,cy,40,0,Math.PI*2); ctx.fillStyle='#f4f6f8'; ctx.fill();
+
+  // puntero arriba
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - radius - 14);
+  ctx.lineTo(cx - 18, cy - radius + 26);
+  ctx.lineTo(cx + 18, cy - radius + 26);
+  ctx.closePath();
+  ctx.fillStyle = '#1f2937';
+  ctx.fill();
+}
+
+// Cálculo del índice bajo el puntero para un finalAngle absoluto (ver explicación en notas)
+const POINTER_ANGLE = 3 * Math.PI / 2;
+function segmentsCount(){ return names.length; }
+function segmentAngle(){ return (Math.PI * 2) / Math.max(1, segmentsCount()); }
+
+function indexForFinalAngle(finalAngle){
+  const seg = segmentAngle();
+  const normalized = ((POINTER_ANGLE - finalAngle) % (2*Math.PI) + 2*Math.PI) % (2*Math.PI);
+  return Math.floor(normalized / seg) % Math.max(1,segmentsCount());
+}
+
+// Elegir targetAngle que garantice no caer en ningún segmento excluido.
+// Intenta N veces con offsets aleatorios, si falla usa fallback calculando el centro
+// de un segmento no excluido y forzando target para ese segmento.
+function pickValidTargetAngle(){
+  const minRots = 5, maxRots = 12;
+  const attempts = 1200;
+  for(let attempt=0; attempt<attempts; attempt++){
+    const rotations = Math.random() * (maxRots - minRots) + minRots;
+    const randomOffset = Math.random() * (2*Math.PI);
+    const targetAngle = rotations * 2 * Math.PI + randomOffset;
+    const finalAngle = currentAngle + targetAngle;
+    const idx = indexForFinalAngle(finalAngle);
+    const name = names[idx];
+    if(!isAlwaysExcluded(name)) return targetAngle;
+  }
+
+  // Fallback: buscar primer segmento no excluido y calcular target para caer en su centro
+  for(let i=0;i<segmentsCount();i++){
+    if(!isAlwaysExcluded(names[i])){
+      // Queremos finalAngle tal que indexForFinalAngle(finalAngle) === i.
+      // Elegimos finalAngle = POINTER_ANGLE - (i + 0.5)*seg
+      const desiredFinal = POINTER_ANGLE - (i + 0.5) * segmentAngle();
+      // target = desiredFinal - currentAngle (normalize >0) + some whole rotations
+      let target = desiredFinal - currentAngle;
+      while(target < 0) target += 2*Math.PI;
+      // añadimos vueltas mínimas
+      target += minRots * 2 * Math.PI;
+      return target;
+    }
+  }
+
+  // Si por alguna razón no hay nombres o todos excluidos, devolvemos 0 (no girar)
+  return 0;
+}
+
+// Animación determinista que interpola exactamente hasta targetAngle
+function easeOutCubic(t){ return 1 - Math.pow(1 - t, 3); }
+function animateSpin(startAngle, targetAngle, duration){
+  const startTime = performance.now();
+  function frame(now){
+    const elapsed = now - startTime;
+    const t = Math.min(1, elapsed / duration);
+    const eased = easeOutCubic(t);
+    currentAngle = startAngle + targetAngle * eased;
+    drawWheel();
+    if(t < 1){
+      requestAnimationFrame(frame);
+    } else {
+      // Forzar ángulo final exacto (evita errores de redondeo)
+      currentAngle = startAngle + targetAngle;
+      drawWheel();
+      spinning = false;
+      finalizeStop();
+      spinBtn.disabled = false;
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+function finalizeStop(){
+  if(names.length === 0){
+    winnerEl.textContent = 'No hay participantes';
+    return;
+  }
+  const idx = indexForFinalAngle(currentAngle);
+  const name = names[idx];
+  // por seguridad, comprobamos de nuevo (debería no ocurrir)
+  if(isAlwaysExcluded(name)){
+    winnerEl.textContent = 'Error: resultado excluido (intenta de nuevo)';
+  } else {
+    winnerEl.textContent = 'Ganador: ' + name;
+  }
+}
+
+// Acción de girar (comprueba límites y calcula target adecuado)
+function spin(){
+  if(spinning) return;
+  if(names.length === 0){
+    winnerEl.textContent = 'Añade participantes antes de girar';
+    return;
+  }
+  // comprobamos que exista al menos un candidato no excluido
+  const anyAllowed = names.some(n => !isAlwaysExcluded(n));
+  if(!anyAllowed){
+    winnerEl.textContent = 'Todos los participantes están excluidos — no se puede girar';
+    return;
+  }
+
+  const target = pickValidTargetAngle();
+  if(!target || target <= 0){
+    winnerEl.textContent = 'No fue posible calcular giro válido';
+    return;
+  }
+
+  const rotations = target / (2*Math.PI);
+  const duration = 1600 + Math.min(7000, rotations * 320);
+
+  spinning = true;
+  spinBtn.disabled = true;
+  winnerEl.textContent = 'Girando...';
+  const start = currentAngle;
+  animateSpin(start, target, duration);
+}
+
+// Reiniciar (ángulo y mensaje)
+function reset(){
+  if(spinning) return;
+  currentAngle = 0;
+  winnerEl.textContent = 'Pulsa \"Girar\" para seleccionar una persona';
+  drawWheel();
+}
+
+// UI: gestionar lista de personas (añadir/eliminar) y leyenda
+function refreshUI(){
+  // lista de personas
+  peopleListEl.innerHTML = '';
+  names.forEach((n, i) => {
+    const div = document.createElement('div');
+    div.className = 'person';
+    const left = document.createElement('div');
+    const title = document.createElement('div'); title.className='name'; title.textContent = n;
+    const meta = document.createElement('div'); meta.className='small';
+;
+    left.appendChild(title); left.appendChild(meta);
+
+    const right = document.createElement('div');
+    const del = document.createElement('button'); del.textContent = 'Eliminar'; del.style.background='#ffecf0'; del.style.border='1px solid #ffd6dd'; del.style.padding='6px 8px'; del.style.borderRadius='8px';
+    del.onclick = () => {
+      names.splice(i,1);
+      // reajustar currentAngle para que no cambie visualmente de forma brusca
+      currentAngle = currentAngle % (2*Math.PI);
+      refreshAll();
+    };
+    right.appendChild(del);
+
+    div.appendChild(left); div.appendChild(right);
+    peopleListEl.appendChild(div);
+  });
+
+  // leyenda (colores)
+  legendEl.innerHTML = '';
+  names.forEach((n,i) => {
+    const item = document.createElement('div'); item.className='item';
+    const dot = document.createElement('span'); dot.className='color-dot'; dot.style.background = colorForIndex(i, names.length);
+    const txt = document.createElement('span'); txt.textContent = n;
+    item.appendChild(dot); item.appendChild(txt);
+    legendEl.appendChild(item);
+  });
+
+  drawWheel();
+}
+
+// Añadir persona desde input
+function addPersonFromInput(){
+  const raw = nameInput.value || '';
+  const candidate = raw.trim();
+  if(!candidate) return;
+  // evitar duplicados exactos (insensible a mayúsculas)
+  if(names.some(n => normalizeName(n) === normalizeName(candidate))){
+    nameInput.value = '';
+    nameInput.focus();
+    return;
+  }
+  names.push(candidate);
+  nameInput.value = '';
+  nameInput.focus();
+  refreshAll();
+}
+
+// refresh general
+function refreshAll(){
+  // cuando cambian nombres, normalizamos currentAngle para evitar saltos raros
+  currentAngle = currentAngle % (2*Math.PI);
+  refreshUI();
+}
+
+// Eventos
+addBtn.addEventListener('click', addPersonFromInput);
+nameInput.addEventListener('keydown', (e) => { if(e.key === 'Enter') addPersonFromInput(); });
+spinBtn.addEventListener('click', spin);
+resetBtn.addEventListener('click', reset);
+
+// init
+refreshAll();
+</script>
+</body>
+</html>
